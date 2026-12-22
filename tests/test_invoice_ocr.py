@@ -9,6 +9,7 @@ o un `httpx.MockTransport`. Traídas el 2026-11-20 de
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 
 import httpx
@@ -17,6 +18,7 @@ import pytest
 from tuwayki_core import invoice_ocr as ocr
 
 _PRIMARIO = "gemini-flash-lite-latest"
+_RESPALDO_1, _RESPALDO_2 = ocr._FALLBACK_MODELS[:2]
 _LEIDO = {"supplier_name": "Distribuidora JM"}
 CLAVE = "AIzaSyFALSA_de_prueba_0123456789abcdefg"
 
@@ -340,10 +342,52 @@ def _leer(provider=None):
 def test_si_el_primario_esta_saturado_lee_con_un_respaldo(monkeypatch):
     pedidos: list = []
     monkeypatch.setattr(ocr.httpx, "AsyncClient", _cliente_falso(
-        {_PRIMARIO: [503], "gemini-3.5-flash-lite": [404]}, pedidos))
+        {_PRIMARIO: [503], _RESPALDO_1: [404]}, pedidos))
     assert _leer() == _LEIDO
     # Un 503 no se reintenta en el mismo modelo y uno retirado (404) se saltea.
-    assert pedidos == [_PRIMARIO, "gemini-3.5-flash-lite", "gemini-3.5-flash"]
+    assert pedidos == [_PRIMARIO, _RESPALDO_1, _RESPALDO_2]
+
+
+def test_un_modelo_que_rechaza_el_pedido_pasa_al_siguiente(monkeypatch):
+    # El alias primario cambia de modelo sin aviso en el código: si el nuevo no
+    # acepta algo del pedido (400), la lectura sigue con un respaldo.
+    pedidos: list = []
+    monkeypatch.setattr(ocr.httpx, "AsyncClient", _cliente_falso({_PRIMARIO: [400]}, pedidos))
+    assert _leer() == _LEIDO
+    assert pedidos == [_PRIMARIO, _RESPALDO_1]
+
+
+def test_si_todos_rechazan_el_archivo_avisa_el_error(monkeypatch):
+    pedidos: list = []
+    modelos = [_PRIMARIO, *ocr._FALLBACK_MODELS]
+    monkeypatch.setattr(ocr.httpx, "AsyncClient", _cliente_falso({m: [400] for m in modelos}, pedidos))
+    with pytest.raises(RuntimeError, match="HTTP 400"):
+        _leer()
+    assert pedidos == modelos
+
+
+def test_los_respaldos_no_repiten_el_modelo_del_alias_primario():
+    # «gemini-flash-lite-latest» contesta hoy con 3.5-flash-lite (2026-12-22):
+    # repetirlo de respaldo no ayuda si está saturado.
+    assert "gemini-3.5-flash-lite" not in ocr._FALLBACK_MODELS
+
+
+def test_el_pedido_no_lleva_parametros_dados_de_baja(monkeypatch):
+    # Google dio de baja temperature/top_p/top_k (2026-07-21): los modelos nuevos
+    # pueden contestar 400 si llegan.
+    configs: list[dict] = []
+
+    def manejar(request: httpx.Request) -> httpx.Response:
+        configs.append(json.loads(request.content)["generationConfig"])
+        cuerpo = {"candidates": [{"content": {"parts": [{"text": '{"items": []}'}]}}]}
+        return httpx.Response(200, json=cuerpo)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(ocr.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(manejar), **kw))
+    _leer()
+    assert configs == [{"response_mime_type": "application/json",
+                        "thinkingConfig": {"thinkingLevel": "low"}}]
 
 
 def test_un_429_se_reintenta_en_el_mismo_modelo(monkeypatch):
@@ -366,9 +410,9 @@ def test_todos_saturados_da_error_sin_colgarse(monkeypatch):
 def test_un_modelo_que_no_responde_a_tiempo_pasa_al_siguiente(monkeypatch):
     pedidos: list = []
     monkeypatch.setattr(ocr.httpx, "AsyncClient", _cliente_falso(
-        {_PRIMARIO: ["timeout"], "gemini-3.5-flash-lite": [503]}, pedidos))
+        {_PRIMARIO: ["timeout"], _RESPALDO_1: [503]}, pedidos))
     assert _leer() == _LEIDO
-    assert pedidos == [_PRIMARIO, "gemini-3.5-flash-lite", "gemini-3.5-flash"]
+    assert pedidos == [_PRIMARIO, _RESPALDO_1, _RESPALDO_2]
 
 
 def test_si_ninguno_responde_avisa_timeout(monkeypatch):

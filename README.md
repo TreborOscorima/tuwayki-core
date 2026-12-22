@@ -64,7 +64,12 @@ cada sistema busca el proveedor y los productos y arma su borrador. SHOP
 reexportan desde acá: un arreglo llega a los dos al subir el SHA.
 
 - Cadena de modelos: primario + respaldos. 35 s por modelo y 110 s en total; un 503 (saturado),
-  un 404 (retirado) o una falta de respuesta pasan al siguiente; solo un 429 se reintenta.
+  un 404 (retirado), un 400 (no acepta el pedido) o una falta de respuesta pasan al siguiente;
+  solo un 429 se reintenta.
+- Los respaldos son modelos distintos del que hoy contesta por el alias primario (medidos el
+  2026-12-22; el detalle está junto a `_FALLBACK_MODELS`). `gemini-3.1-flash-lite` se apaga el
+  2027-05-07: cambiarlo antes. Fechas de baja: https://ai.google.dev/gemini-api/docs/deprecations
+- Sin `temperature`/`top_p`/`top_k` (dados de baja por Google) y con razonamiento `low`.
 - La clave va en el encabezado `x-goog-api-key`, nunca en la dirección ni en el log.
 
 | Variable | Uso |

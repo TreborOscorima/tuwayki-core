@@ -59,19 +59,32 @@ _DEFAULT_MODEL = "gemini-flash-lite-latest"
 # siguiente enseguida (2026-11-20: los dos «-latest» devolvieron 503 a la vez y
 # la lectura falló; minutos después anduvo).
 _RETRY_STATUSES = {429, 503}
+# Errores propios del modelo, que otro puede no tener: 404 = retirado; 400 = no
+# acepta algo del pedido (cada generación cambia los parámetros que admite, y un
+# alias «-latest» cambia de modelo sin que toquemos nada).
+_MODEL_REJECTED_STATUSES = {400, 404}
+# Razonamiento bajo: copiar un comprobante no necesita más, y por defecto los
+# modelos grandes razonan en «medium» o «high» y pasan el tiempo límite. Lo
+# aceptan todos los de la cadena («minimal» no: 4-hydrogen y 3.8 dan 400).
+_THINKING_LEVEL = "low"
 _MAX_RETRIES = 2
 _RETRY_BACKOFF_S = 1.0
 # Modelos de respaldo, en orden (se deduplica el primario), si no hay
-# `GEMINI_OCR_FALLBACKS`. Los más nuevos (los que apunta «gemini-flash-latest»)
-# son los más pedidos y se saturan o tardan; las versiones fijas un poco
-# anteriores tienen capacidad aparte. Probado el 2026-11-20 con las claves de
-# SHOP y LIFE: 3.5 y 3.1 contestaban en 2–4 s mientras el «-latest» completo no
-# respondía; las 2.5 ya dan 404 («no disponible para cuentas nuevas»). Uno
-# retirado (404) se saltea solo.
+# `GEMINI_OCR_FALLBACKS`. Tienen que ser modelos DISTINTOS del que hoy contesta
+# por el alias primario: si ese se satura, repetirlo no sirve. Medido el
+# 2026-12-22 con cuatro comprobantes de respuesta conocida:
+# - «gemini-flash-lite-latest» contesta con gemini-3.5-flash-lite (3–14 s): por
+#   eso 3.5-flash-lite salió de esta lista;
+# - 3.1-flash-lite: 4–8 s (una vez 34 s con un PDF de 36 renglones) y casi los
+#   mismos aciertos. Google lo apaga el 2027-05-07 (después da 404 y se saltea);
+# - 4-hydrogen: el más preciso en el manuscrito difícil (10–23 s);
+# - 3.6-flash y «gemini-flash-latest» (hoy 3.8-flash): precisos pero a menudo
+#   saturados; quedan al final. gemini-3.5-flash salió: Google ya lo redirige a
+#   3.6-flash. gemini-helium (2026-12-18) se saturó o tardó más de 40 s.
 _FALLBACK_MODELS = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.5-flash",
     "gemini-3.1-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-3.6-flash",
     "gemini-flash-latest",
 ]
 _FALLBACKS_ENV = "GEMINI_OCR_FALLBACKS"
@@ -295,8 +308,10 @@ class GeminiProvider(InvoiceOCRProvider):
                 }
             ],
             "generationConfig": {
+                # Sin temperature/top_p/top_k: Google los dio de baja el
+                # 2026-07-21 y avisa que los modelos nuevos pueden dar 400.
                 "response_mime_type": "application/json",
-                "temperature": 0,
+                "thinkingConfig": {"thinkingLevel": _THINKING_LEVEL},
             },
         }
         models = self.models()
@@ -343,9 +358,9 @@ class GeminiProvider(InvoiceOCRProvider):
                     break
                 if resp is None:
                     continue  # no respondió a tiempo: siguiente modelo
-                # Modelo saturado/retirado: probar el siguiente respaldo si queda.
+                # Saturado, retirado o no acepta el pedido: siguiente respaldo.
                 if (
-                    resp.status_code in (_RETRY_STATUSES | {404})
+                    resp.status_code in (_RETRY_STATUSES | _MODEL_REJECTED_STATUSES)
                     and model_idx < len(models) - 1
                 ):
                     logger.warning(
